@@ -116,6 +116,16 @@ verus! {
             FlightState { altitude: s.altitude, heading: s.heading, speed: s.speed - amount }
         }
     }
+
+    // Proofs
+    // - pull up at 5,000 feet
+    // - turning at reasonable speed
+    // - pulling up at reasonable speed, not causing too much Gs
+    // - plane level with ground
+
+    proof fn pull_up_at_5000_feet() {
+
+    }
 }
 
 fn main() {}
