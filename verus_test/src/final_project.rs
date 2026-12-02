@@ -17,9 +17,33 @@ verus! {
         8
     }
 
+    // The aircraft must never go below this altitude (feet).
+    pub open spec fn ground_altitude() -> int {
+        0
+    }
+
     // Altitude threshold for safety of flight (SOF)
-    pub open spec fn min_altitude() -> int {
+    // the automatic pull-up engages at or
+    // below this altitude while descending.
+    pub open spec fn pull_up_altitude() -> int {
         5000
+    }
+
+    // Worst descent rate (ft per tick) when the pull-up engages.
+    // 700 ft/s is roughly a 60 degree dive at about 500 knots.
+    pub open spec fn max_descent() -> int {
+        700
+    }
+
+    // While pulling up, vertical speed improves by this much every tick.
+    // 128 ft/s per second is about 4 g of extra vertical acceleration.
+    pub open spec fn pull_rate() -> int {
+        128
+    }
+
+    // Structural load limit in milli-g (9 g).
+    pub open spec fn g_limit_milli() -> int {
+        9000
     }
 
     // State -----------------------------------------------------------
@@ -27,17 +51,18 @@ verus! {
         pub altitude: int,
         pub heading: int,  // compass index, see num_compass_headings()
         pub speed: int,
+        pub vertical_speed: int, // ft per tick, neg = descending 
     }
 
     pub open spec fn flight_state_correct(s: FlightState) -> bool {
-        &&& s.altitude >= min_altitude()
+        &&& s.altitude >= ground_altitude()
         &&& 0 <= s.heading < num_compass_headings()
         &&& s.speed >= 0 
     }
 
     // Initialize FlightState on ground, facing N, and stopped
     pub open spec fn init_state() -> FlightState {
-        FlightState{ altitude: 0, heading: 0, speed: 0 }
+        FlightState{ altitude: 0, heading: 0, speed: 0 , vertical_speed: 0 }
     }
 
     pub proof fn init_flight_state_correct()
@@ -47,74 +72,288 @@ verus! {
 
     }
 
+    // Stick ---------------------------------------------------------------------------
     mod stick {
         use vstd::prelude::*;
         use super::*;
 
         pub open spec fn move_up(s: FlightState, amount: int) -> FlightState
-            requires
+            recommends
                 amount > 0,
             // ensures 
-            //     // TODO altitude increases 
+                // TODO altitude increases 
         {
             // increase altitude in FlightState s
-            FlightState { altitude: s.altitude + amount, heading: s.heading, speed: s.speed }
+            FlightState { 
+                altitude: s.altitude + amount, 
+                heading: s.heading, 
+                speed: s.speed,
+                vertical_speed: s.vertical_speed, 
+            }
         }
 
         pub open spec fn move_down(s: FlightState, amount: int) -> FlightState
-            requires
+            recommends
                 amount > 0,
             // ensures 
-            //     // TODO altitude decreases
-            //     // TODO ensure altitude stays above threshold 
+                // TODO altitude decreases
+                // TODO ensure altitude stays above threshold 
         {
-            FlightState { altitude: s.altitude - amount, heading: s.heading, speed: s.speed }
+            FlightState {
+                altitude: s.altitude - amount,
+                heading: s.heading,
+                speed: s.speed,
+                vertical_speed: s.vertical_speed,
+            }
         }
 
         pub open spec fn move_right(s: FlightState, steps: int) -> FlightState 
-            requires
+            recommends
                 steps > 0,
         {
             FlightState {
                 altitude: s.altitude,
                 heading: (s.heading + steps) % num_compass_headings(),
                 speed: s.speed,
+                vertical_speed: s.vertical_speed,
             }
         }
 
         pub open spec fn move_left(s: FlightState, steps: int) -> FlightState
-            requires
+            recommends
                 steps > 0,
         {
             FlightState {
                 altitude: s.altitude,
                 heading: (s.heading - steps) % num_compass_headings(),
                 speed: s.speed,
+                vertical_speed: s.vertical_speed,
             }
         }
     }
 
+    // Throttle ----------------------------------------------------------------------
     mod throttle {
         use vstd::prelude::*;
         use super::*;
 
         pub open spec fn speed_up(s: FlightState, amount: int) -> FlightState
-            requires
+            recommends
                 amount > 0,
             // ensures 
-            //     // TODO speed increases 
+                // TODO speed increases 
         {
-            FlightState { altitude: s.altitude, heading: s.heading, speed: s.speed + amount }
+            FlightState {
+                altitude: s.altitude,
+                heading: s.heading,
+                speed: s.speed + amount,
+                vertical_speed: s.vertical_speed,
+            }
         }
 
         pub open spec fn speed_down(s: FlightState, amount: int) -> FlightState
-            requires
+            recommends
                 amount > 0,
             // ensures 
-            //     // TODO speed decreases
+                // TODO speed decreases
         {
-            FlightState { altitude: s.altitude, heading: s.heading, speed: s.speed - amount }
+            FlightState {
+                altitude: s.altitude,
+                heading: s.heading,
+                speed: s.speed - amount,
+                vertical_speed: s.vertical_speed,
+            }
         }
+    }
+
+    // Pullup mechanism ----------------------------------------------------------------------
+    // The plane can go bellow the set amount of feet only if descending
+    //  at a reasonable speed or "ticks". Instead vertical speed is tracked and must be at 0.
+    mod pullup {
+        use vstd::prelude::*;
+        use super::*;
+
+        // Vertical speed after one pulling tick: climb toward 0 and stop there (level).
+        pub open spec fn next_vertical_speed(v: int) -> int {
+            if v + pull_rate() > 0 {
+                0
+            } else {
+                v + pull_rate()
+            }
+        }
+
+        // One tick of pull-up: move at the current vertical speed, then pull.
+        // Only meaningful for vertical_speed <= 0.
+        pub open spec fn pull_step(s: FlightState) -> FlightState
+            recommends
+                s.vertical_speed <= 0,
+        {
+            FlightState {
+                altitude: s.altitude + s.vertical_speed,
+                heading: s.heading,
+                speed: s.speed,
+                vertical_speed: next_vertical_speed(s.vertical_speed),
+            }
+        }
+
+        // State after n pull-up ticks.
+        pub open spec fn pull_after(s: FlightState, n: nat) -> FlightState
+            decreases n,
+        {
+            if n == 0 {
+                s
+            } else {
+                pull_after(pull_step(s), (n - 1) as nat)
+            }
+        }
+
+        // How far below zero the vertical speed is (0 if not descending).
+        // Only used as the termination measure.
+        pub open spec fn descent(v: int) -> int {
+            if v < 0 {
+                -v
+            } else {
+                0
+            }
+        }
+
+        // Total altitude still to be lost before the vertical speed reaches
+        // 0 while pulling up.
+        pub open spec fn recovery_loss(v: int) -> int
+            decreases descent(v),
+        {
+            if v >= 0 {
+                0
+            } else {
+                -v + recovery_loss(next_vertical_speed(v))
+            }
+        }
+
+        // The invariant: even after paying the whole recovery, the aircraft
+        // is still at or above the ground.
+        pub open spec fn margin_ok(s: FlightState) -> bool {
+            s.altitude - recovery_loss(s.vertical_speed) >= ground_altitude()
+        }
+
+        // ---- Lemmas about recovery_loss ----
+
+        pub proof fn recovery_loss_nonneg(v: int)
+            ensures
+                recovery_loss(v) >= 0,
+            decreases descent(v),
+        {
+            if v < 0 {
+                recovery_loss_nonneg(next_vertical_speed(v));
+            }
+        }
+
+        // Descending faster never costs less altitude to recover from.
+        pub proof fn recovery_loss_monotone(a: int, b: int)
+            requires
+                a <= b,
+            ensures
+                recovery_loss(b) <= recovery_loss(a),
+            decreases descent(a),
+        {
+            recovery_loss_nonneg(a);
+            recovery_loss_nonneg(b);
+            if a < 0 && b < 0 {
+                recovery_loss_monotone(next_vertical_speed(a), next_vertical_speed(b));
+            }
+        }
+
+        // The concrete worst case. With max_descent = 700 and pull_rate = 128
+        // the descent rates are 700, 572, 444, 316, 188, 60 and then level,
+        // so the total loss is 2280 ft.
+        // If Verus does not accept the single reveal_with_fuel, replace it
+        // with a chain of asserts from the bottom up:
+        //   recovery_loss(0) == 0, recovery_loss(-60) == 60,
+        //   recovery_loss(-188) == 248, ... recovery_loss(-700) == 2280.
+        // If you change max_descent or pull_rate, update the 2280 too.
+        pub proof fn max_descent_loss_value()
+            ensures
+                recovery_loss(-max_descent()) == 2280,
+        {
+            reveal_with_fuel(recovery_loss, 8);
+        }
+
+        // ---- The pull-up keeps the margin ----
+
+        // One pull-up tick does not change altitude - recovery_loss, so the
+        // invariant carries over exactly.
+        pub proof fn pull_step_keeps_margin(s: FlightState)
+            requires
+                s.vertical_speed <= 0,
+                margin_ok(s),
+            ensures
+                pull_step(s).vertical_speed <= 0,
+                margin_ok(pull_step(s)),
+        {
+            if s.vertical_speed < 0 {
+                // Unroll the loss once: this tick's descent is paid out of
+                // the remaining loss.
+                assert(recovery_loss(s.vertical_speed)
+                    == -s.vertical_speed + recovery_loss(next_vertical_speed(s.vertical_speed)));
+            } else {
+                // Already level: nothing changes.
+                assert(s.vertical_speed == 0);
+                assert(recovery_loss(0) == 0);
+                assert(next_vertical_speed(0) == 0);
+            }
+        }
+
+        // For any number of pull-up ticks the margin holds, so the aircraft
+        // is never below the ground. Heading and speed are untouched.
+        pub proof fn pullup_never_hits_ground(s: FlightState, n: nat)
+            requires
+                s.vertical_speed <= 0,
+                margin_ok(s),
+            ensures
+                pull_after(s, n).vertical_speed <= 0,
+                margin_ok(pull_after(s, n)),
+                pull_after(s, n).altitude >= ground_altitude(),
+                pull_after(s, n).heading == s.heading,
+                pull_after(s, n).speed == s.speed,
+            decreases n,
+        {
+            recovery_loss_nonneg(s.vertical_speed);
+            if n > 0 {
+                pull_step_keeps_margin(s);
+                pullup_never_hits_ground(pull_step(s), (n - 1) as nat);
+            }
+        }
+
+        // ---- The 5,000 ft claim ----
+
+        // Engaging at 5,000 ft is early enough. The aircraft crossed 5,000 ft
+        // on the previous tick descending at most max_descent, so at engage
+        // it is at least pull_up_altitude - max_descent = 4,300 ft up. The
+        // worst recovery costs 2,280 ft, leaving a 2,020 ft margin.
+        pub proof fn trigger_is_early_enough(s: FlightState)
+            requires
+                pull_up_altitude() - max_descent() <= s.altitude,
+                -max_descent() <= s.vertical_speed,
+                s.vertical_speed <= 0,
+            ensures
+                margin_ok(s),
+        {
+            recovery_loss_monotone(-max_descent(), s.vertical_speed);
+            max_descent_loss_value();
+        }
+
+        // // ---- "Not too many Gs" ----
+
+        // // Load factor in milli-g while pulling: 1 g plus the extra vertical
+        // // acceleration (pull_rate ft/s per second, with g = 32 ft/s^2).
+        // pub open spec fn pull_load_factor_milli() -> int {
+        //     1000 + pull_rate() * 1000 / 32
+        // }
+
+        // pub proof fn pull_up_within_g_limit()
+        //     ensures
+        //         pull_load_factor_milli() <= g_limit_milli(),
+        // {
+        // }
     }
 
     // Proofs
@@ -123,9 +362,18 @@ verus! {
     // - pulling up at reasonable speed, not causing too much Gs
     // - plane level with ground
 
-    proof fn pull_up_at_5000_feet() {
-
+    proof fn pull_up_at_5000_feet(s: FlightState, n: nat) 
+        requires
+            flight_state_correct(s),
+            pull_up_altitude() - max_descent() <= s.altitude <= pull_up_altitude(),
+            -max_descent() <= s.vertical_speed <= 0,
+        ensures
+            flight_state_correct(pullup::pull_after(s, n)),
+    {
+        pullup::trigger_is_early_enough(s);
+        pullup::pullup_never_hits_ground(s, n);
     }
 }
 
 fn main() {}
+    
