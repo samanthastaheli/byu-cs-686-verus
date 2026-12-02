@@ -13,37 +13,46 @@ verus! {
     // 5 = SW
     // 6 = W
     // 7 = NW
-    pub open spec fn num_compass_headings() -> int {
-        8
-    }
+    pub open spec fn num_compass_headings() -> int { 8 }
 
     // The aircraft must never go below this altitude (feet).
-    pub open spec fn ground_altitude() -> int {
-        0
-    }
+    pub open spec fn ground_altitude() -> int { 0 }
 
     // Altitude threshold for safety of flight (SOF)
     // the automatic pull-up engages at or
     // below this altitude while descending.
-    pub open spec fn pull_up_altitude() -> int {
-        5000
-    }
+    pub open spec fn pull_up_altitude() -> int { 5000 }
 
     // Worst descent rate (ft per tick) when the pull-up engages.
     // 700 ft/s is roughly a 60 degree dive at about 500 knots.
-    pub open spec fn max_descent() -> int {
-        700
-    }
+    pub open spec fn max_descent() -> int { 700 }
 
     // While pulling up, vertical speed improves by this much every tick.
     // 128 ft/s per second is about 4 g of extra vertical acceleration.
-    pub open spec fn pull_rate() -> int {
-        128
-    }
+    pub open spec fn pull_rate() -> int { 128 }
 
     // Structural load limit in milli-g (9 g).
-    pub open spec fn g_limit_milli() -> int {
-        9000
+    pub open spec fn g_limit_milli() -> int { 9000 }
+
+    // Load factor in milli-g while pulling: 1 g plus the extra vertical
+    // acceleration (pull_rate ft/s per second, with g = 32 ft/s^2).
+    pub open spec fn pull_load_factor_milli_gs() -> int {
+        1000 + pull_rate() * 1000 / 32
+    }
+
+    pub open spec fn reasonable_turn_speed() -> int { 500 }
+
+    // rule is to add 2 milli g for each speed unit
+    pub open spec fn turn_speed_unit_increase_metric() -> int { 2 }
+
+    pub open spec fn turn_load_factor_milli_gs(s: FlightState) -> int {
+        1000 + s.speed * turn_speed_unit_increase_metric()
+    }
+
+    pub open spec fn turn_load_factor_max() -> int {
+        // 1000 = 1g in milli g units
+        // 1000 + 500 * 2 = 2000 milli-g = 2 g
+        1000 + reasonable_turn_speed() * turn_speed_unit_increase_metric()
     }
 
     // State -----------------------------------------------------------
@@ -125,7 +134,7 @@ verus! {
         {
             FlightState {
                 altitude: s.altitude,
-                heading: (s.heading - steps) % num_compass_headings(),
+                heading: (s.heading - (steps % num_compass_headings()) + num_compass_headings()) % num_compass_headings(),
                 speed: s.speed,
                 vertical_speed: s.vertical_speed,
             }
@@ -340,28 +349,15 @@ verus! {
             recovery_loss_monotone(-max_descent(), s.vertical_speed);
             max_descent_loss_value();
         }
-
-        // // ---- "Not too many Gs" ----
-
-        // // Load factor in milli-g while pulling: 1 g plus the extra vertical
-        // // acceleration (pull_rate ft/s per second, with g = 32 ft/s^2).
-        // pub open spec fn pull_load_factor_milli() -> int {
-        //     1000 + pull_rate() * 1000 / 32
-        // }
-
-        // pub proof fn pull_up_within_g_limit()
-        //     ensures
-        //         pull_load_factor_milli() <= g_limit_milli(),
-        // {
-        // }
     }
 
-    // Proofs
-    // - pull up at 5,000 feet
-    // - turning at reasonable speed
-    // - pulling up at reasonable speed, not causing too much Gs
-    // - plane level with ground
+    // Proofs ------------------------------------------------------------------------------
+    // 1. pull up at 5,000 feet
+    // 2. turning at reasonable speed, not causing too many Gs
+    // 3. pulling up at reasonable speed, not causing too much Gs
+    // 4. plane level with ground
 
+    // Proof 1: pulling up at 5,000 feet
     proof fn pull_up_at_5000_feet(s: FlightState, n: nat) 
         requires
             flight_state_correct(s),
@@ -373,6 +369,58 @@ verus! {
         pullup::trigger_is_early_enough(s);
         pullup::pullup_never_hits_ground(s, n);
     }
+
+    // Proof 2: turning at reasonable/safe speed, not too many Gs
+    proof fn turn_at_reasonable_speed_when_turning_right(s: FlightState)
+        requires
+            flight_state_correct(s),
+            s.speed <= reasonable_turn_speed(), // speed is within threshold
+        ensures
+            flight_state_correct(stick::move_right(s, 1)),
+            turn_load_factor_milli_gs(s) <= g_limit_milli(),
+    {
+        // speed is within threshold
+        assert(s.speed >= 0);
+        assert(turn_load_factor_milli_gs(s) <= turn_load_factor_max());
+        assert(turn_load_factor_max() <= g_limit_milli());
+
+        // Turn is correct
+        let turned = stick::move_right(s, 1);
+        assert(turned.altitude == s.altitude);
+        assert(turned.speed == s.speed);
+        assert(turned.heading == (s.heading + 1) % num_compass_headings());
+        assert(0 <= turned.heading < num_compass_headings());
+    }
+
+    proof fn turn_at_reasonable_speed_when_turning_left(s: FlightState)
+        requires
+            flight_state_correct(s),
+            s.speed <= reasonable_turn_speed(), // speed is within threshold
+        ensures
+            flight_state_correct(stick::move_left(s, 1)),
+            turn_load_factor_milli_gs(s) <= g_limit_milli(),
+    {
+        // speed is within threshold
+        assert(s.speed >= 0);
+        assert(turn_load_factor_milli_gs(s) <= turn_load_factor_max());
+        assert(turn_load_factor_max() <= g_limit_milli());
+
+        // Turn is correct
+        let turned = stick::move_left(s, 1);
+        assert(turned.altitude == s.altitude);
+        assert(turned.speed == s.speed);
+        assert(turned.heading == (s.heading - (1 as int % num_compass_headings()) + num_compass_headings()) % num_compass_headings());
+        assert(0 <= turned.heading < num_compass_headings());
+    }
+
+    // Proof 3: pulling up at reasonable speed, not too many Gs
+    pub proof fn pull_up_within_g_limit()
+        ensures
+            pull_load_factor_milli_gs() <= g_limit_milli(),
+    {
+    }
+
+    // Proof 4: plane level with ground
 }
 
 fn main() {}
