@@ -299,8 +299,7 @@ verus! {
                 margin_ok(pull_step(s)),
         {
             if s.vertical_speed < 0 {
-                // Unroll the loss once: this tick's descent is paid out of
-                // the remaining loss.
+                // Unroll the loss once, this tick's descent is paid out of the remaining loss.
                 assert(recovery_loss(s.vertical_speed)
                     == -s.vertical_speed + recovery_loss(next_vertical_speed(s.vertical_speed)));
             } else {
@@ -331,8 +330,6 @@ verus! {
                 pullup_never_hits_ground(pull_step(s), (n - 1) as nat);
             }
         }
-
-        // ---- The 5,000 ft claim ----
 
         // Engaging at 5,000 ft is early enough. The aircraft crossed 5,000 ft
         // on the previous tick descending at most max_descent, so at engage
@@ -366,6 +363,7 @@ verus! {
         ensures
             flight_state_correct(pullup::pull_after(s, n)),
     {
+        // TODO: rework helper functions?
         pullup::trigger_is_early_enough(s);
         pullup::pullup_never_hits_ground(s, n);
     }
