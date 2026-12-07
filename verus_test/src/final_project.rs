@@ -346,6 +346,35 @@ verus! {
             recovery_loss_monotone(-max_descent(), s.vertical_speed);
             max_descent_loss_value();
         }
+
+        // Any descent rate in the modeled range reaches vertical speed 0
+        // within six pull-up ticks.
+        pub proof fn six_pull_steps_reach_level(s: FlightState)
+            requires
+                -max_descent() <= s.vertical_speed <= 0,
+            ensures
+                pull_after(s, 6).vertical_speed == 0,
+        {
+            reveal_with_fuel(pull_after, 8);
+
+            let v0 = s.vertical_speed;
+            let v1 = next_vertical_speed(v0);
+            let v2 = next_vertical_speed(v1);
+            let v3 = next_vertical_speed(v2);
+            let v4 = next_vertical_speed(v3);
+            let v5 = next_vertical_speed(v4);
+            let v6 = next_vertical_speed(v5);
+
+            // Each tick improves vertical speed by 128, stopping at zero.
+            assert(-572 <= v1 <= 0);
+            assert(-444 <= v2 <= 0);
+            assert(-316 <= v3 <= 0);
+            assert(-188 <= v4 <= 0);
+            assert(-60 <= v5 <= 0);
+            assert(v6 == 0);
+
+            assert(pull_after(s, 6).vertical_speed == v6);
+        }
     }
 
     // Proofs ------------------------------------------------------------------------------
@@ -416,9 +445,30 @@ verus! {
         ensures
             pull_load_factor_milli_gs() <= g_limit_milli(),
     {
+        // 1 g baseline + the load from the modeled pull rate = 5,000 milli-g.
+        assert(pull_load_factor_milli_gs() == 5000);
+        assert(g_limit_milli() == 9000);
+        assert(5000 <= 9000);
     }
 
-    // Proof 4: plane level with ground
+    // Proof 4: after six pull-up ticks, the plane is level and above ground.
+    proof fn plane_levels_above_ground(s: FlightState)
+        requires
+            flight_state_correct(s),
+            pull_up_altitude() - max_descent() <= s.altitude <= pull_up_altitude(),
+            -max_descent() <= s.vertical_speed <= 0,
+        ensures
+            pullup::pull_after(s, 6).vertical_speed == 0,
+            pullup::pull_after(s, 6).altitude >= ground_altitude(),
+            flight_state_correct(pullup::pull_after(s, 6)),
+    {
+        pullup::trigger_is_early_enough(s);
+        pullup::pullup_never_hits_ground(s, 6);
+        pullup::six_pull_steps_reach_level(s);
+
+        assert(pullup::pull_after(s, 6).heading == s.heading);
+        assert(pullup::pull_after(s, 6).speed == s.speed);
+    }
 }
 
 fn main() {}
