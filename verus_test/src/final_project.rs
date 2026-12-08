@@ -4,7 +4,7 @@ verus! {
 
     // Constants -------------------------------------------------------
 
-    // Compass headings indexed 0-8 and step by 45 degrees
+    // Compass headings indexed 0-7 and step by 45 degrees
     // 0 = N
     // 1 = NE
     // 2 = E
@@ -88,9 +88,7 @@ verus! {
 
         pub open spec fn move_up(s: FlightState, amount: int) -> FlightState
             recommends
-                amount > 0,
-            // ensures 
-                // TODO altitude increases 
+                amount > 0 && s.altitude + amount >= ground_altitude(),
         {
             // increase altitude in FlightState s
             FlightState { 
@@ -103,10 +101,7 @@ verus! {
 
         pub open spec fn move_down(s: FlightState, amount: int) -> FlightState
             recommends
-                amount > 0,
-            // ensures 
-                // TODO altitude decreases
-                // TODO ensure altitude stays above threshold 
+                amount > 0 && s.altitude - amount >= ground_altitude(),
         {
             FlightState {
                 altitude: s.altitude - amount,
@@ -118,7 +113,7 @@ verus! {
 
         pub open spec fn move_right(s: FlightState, steps: int) -> FlightState 
             recommends
-                steps > 0,
+                steps > 0 && 0 <= s.heading && s.heading < num_compass_headings(),
         {
             FlightState {
                 altitude: s.altitude,
@@ -130,7 +125,7 @@ verus! {
 
         pub open spec fn move_left(s: FlightState, steps: int) -> FlightState
             recommends
-                steps > 0,
+                steps > 0 && 0 <= s.heading && s.heading < num_compass_headings(),
         {
             FlightState {
                 altitude: s.altitude,
@@ -138,6 +133,32 @@ verus! {
                 speed: s.speed,
                 vertical_speed: s.vertical_speed,
             }
+        }
+
+        // Lemmas about altitude changes
+        pub proof fn move_up_increases_altitude(s: FlightState, amount: int)
+            requires
+                amount > 0,
+            ensures
+                move_up(s, amount).altitude == s.altitude + amount,
+                move_up(s, amount).altitude > s.altitude,
+        {
+            assert(move_up(s, amount).altitude == s.altitude + amount);
+        }
+
+        pub proof fn move_down_decreases_altitude_safely(
+            s: FlightState,
+            amount: int,
+        )
+            requires
+                amount > 0,
+                s.altitude - amount >= ground_altitude(),
+            ensures
+                move_down(s, amount).altitude == s.altitude - amount,
+                move_down(s, amount).altitude < s.altitude,
+                move_down(s, amount).altitude >= ground_altitude(),
+        {
+            assert(move_down(s, amount).altitude == s.altitude - amount);
         }
     }
 
@@ -148,9 +169,7 @@ verus! {
 
         pub open spec fn speed_up(s: FlightState, amount: int) -> FlightState
             recommends
-                amount > 0,
-            // ensures 
-                // TODO speed increases 
+                amount > 0 && s.speed >= 0,
         {
             FlightState {
                 altitude: s.altitude,
@@ -162,9 +181,7 @@ verus! {
 
         pub open spec fn speed_down(s: FlightState, amount: int) -> FlightState
             recommends
-                amount > 0,
-            // ensures 
-                // TODO speed decreases
+                amount > 0 && amount <= s.speed,
         {
             FlightState {
                 altitude: s.altitude,
@@ -172,6 +189,32 @@ verus! {
                 speed: s.speed - amount,
                 vertical_speed: s.vertical_speed,
             }
+        }
+
+        // Lemmas about speed changes
+        pub proof fn speed_up_increases_speed(s: FlightState, amount: int)
+            requires
+                amount > 0,
+            ensures
+                speed_up(s, amount).speed == s.speed + amount,
+                speed_up(s, amount).speed > s.speed,
+        {
+            assert(speed_up(s, amount).speed == s.speed + amount);
+        }
+
+        pub proof fn speed_down_decreases_speed_safely(
+            s: FlightState,
+            amount: int,
+        )
+            requires
+                amount > 0,
+                amount <= s.speed,
+            ensures
+                speed_down(s, amount).speed == s.speed - amount,
+                speed_down(s, amount).speed < s.speed,
+                speed_down(s, amount).speed >= 0,
+        {
+            assert(speed_down(s, amount).speed == s.speed - amount);
         }
     }
 
@@ -392,7 +435,6 @@ verus! {
         ensures
             flight_state_correct(pullup::pull_after(s, n)),
     {
-        // TODO: rework helper functions?
         pullup::trigger_is_early_enough(s);
         pullup::pullup_never_hits_ground(s, n);
     }
